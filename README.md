@@ -1,0 +1,62 @@
+# Scary Shadow Community 👻 — Render par free hosting
+
+Ye tumhari community chat website ka poora code hai. Fans bas **naam daalkar join**
+karenge (password nahi), 3 rooms me chat karenge — **Aam Baat, Horror Kahaniyan,
+Video Par Baat** — online members dikhenge, messages par 👻😱❤️🔥 reactions
+lagenge, aur tumhe **Creator badge** milega jisse tum kisi ka bhi galat message
+delete kar sakte ho.
+
+## Creator kaise banein (important)
+
+1. Join screen par naam me **Shashank** likho.
+2. Neeche "Main Creator hoon" par tap karke **Creator code** daalo.
+3. Creator code Render par set hota hai (neeche step 6 dekho). Code kisi ko mat batao.
+   Local test ke liye default code `scary123` hai — Render par apna code rakho.
+
+## Render par deploy — step by step
+
+1. **Account banao:** render.com par jao, "Get Started" dabao, GitHub ya email se
+   free account banao.
+2. **Code GitHub par daalo:** github.com par ek naya repository banao
+   (jaise `scary-shadow-community`), aur is folder ki saari files usme upload karo
+   (Add file → Upload files). `data.json` upload mat karo agar ban gayi ho.
+3. Render dashboard me **New +** → **Web Service** dabao.
+4. Apna GitHub account connect karke `scary-shadow-community` repository chuno.
+   (Ya "Public Git repository" me repo ka link daal do.)
+5. Settings aise rakho:
+   - Name: `scary-shadow-community`
+   - Runtime: Node
+   - Build Command: `npm install`
+   - Start Command: `npm start`
+   - Instance Type: **Free**
+6. **Environment Variables** me ye add karo:
+   - `CREATOR_CODE` = apna secret code (jaise koi mushkil shabd + number).
+     Yahi code join karte time Creator banne ke liye lagega.
+7. **Create Web Service** dabao. 2–5 minute me website live ho jayegi.
+8. Tumhara link kuch aisa milega:
+   **https://scary-shadow-community.onrender.com**
+   Yahi link fans ko bhejo — YouTube description, Instagram bio, story me lagao.
+
+> Shortcut: repo me `render.yaml` file pehle se hai. Render me **New + → Blueprint**
+> chuno aur repo select karo, to saari settings apne aap bhar jayengi. Bas
+> `CREATOR_CODE` ki value wahan set kar dena.
+
+## Dhyaan dene wali baatein
+
+- **Free tier slow start:** Render free par website 15 minute khaali rahe to so
+  jati hai. Pehla visitor aane par khulne me 30–60 second lag sakte hain, phir
+  normal chalegi.
+- **Data reset:** Messages/members `data.json` file me save hote hain. Render free
+  par file system temporary hai — redeploy ya restart par purane messages saaf ho
+  sakte hain. Shuruaat ke liye theek hai; community badi ho jaye to free database
+  (jaise Neon/Supabase) jodna padega.
+- Creator code bhool jao to Render dashboard → Environment me jaakar badal sakte ho.
+- Koi bhi naam daalkar join kar sakta hai, isliye galat message dikhe to Creator
+  bankar delete kar do.
+
+## Local computer par test
+
+```
+npm start
+```
+Phir browser me http://localhost:3000 kholo. Creator code (local): `scary123`

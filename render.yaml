@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: scary-shadow-community
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: CREATOR_CODE
+        generateValue: true
+      - key: NODE_VERSION
+        value: 20
