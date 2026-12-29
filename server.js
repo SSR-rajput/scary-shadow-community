@@ -80,6 +80,95 @@ function signalAllowed(memberId) {
   return true;
 }
 
+// ---- Shared YouTube player (sab saath dekho/suno) ----
+// Per room: current video + queue. Server position ka hisaab rakhta hai,
+// taaki late joiner bhi wahi jagah se sune jahan sab hain.
+// Sirf YouTube video ID store hoti hai; embed client par youtube-nocookie se.
+const QUEUE_MAX = 20;
+const playerRooms = Object.fromEntries(ROOMS.map(r =>
+  [r, { current: null, queue: [], seq: 0 }]));
+const searchRate = new Map(); // memberId -> [timestamps]
+const queueRate = new Map();
+
+function parseYouTubeId(input) {
+  const s = clean(input, 500);
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  let u;
+  try { u = new URL(s); } catch (e) { return null; }
+  const host = u.hostname.toLowerCase().replace(/^(www\.|m\.)/, '');
+  let id = null;
+  if (host === 'youtu.be') id = u.pathname.split('/')[1];
+  else if (['youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else {
+      const m = u.pathname.match(/^\/(shorts|live|embed|v)\/([A-Za-z0-9_-]{11})/);
+      if (m) id = m[2];
+    }
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+function playerPosition(cur, now) {
+  if (!cur) return 0;
+  const pos = cur.basePosition + (cur.playing ? (now - cur.startedAt) / 1000 : 0);
+  return Math.max(0, pos);
+}
+function publicPlayer(room) {
+  const pr = playerRooms[room];
+  const now = Date.now();
+  return {
+    current: pr.current ? { videoId: pr.current.videoId, title: pr.current.title,
+      by: pr.current.by, byId: pr.current.byId, playing: pr.current.playing,
+      position: Math.round(playerPosition(pr.current, now) * 10) / 10,
+      seq: pr.current.seq } : null,
+    queue: pr.queue.map(q => ({ videoId: q.videoId, title: q.title, by: q.by, byId: q.byId })),
+    queueMax: QUEUE_MAX, serverNow: now
+  };
+}
+function startVideo(room, item) {
+  const pr = playerRooms[room];
+  pr.seq += 1;
+  pr.current = { videoId: item.videoId, title: item.title, by: item.by,
+    byId: item.byId, playing: true, basePosition: 0, startedAt: Date.now(), seq: pr.seq };
+}
+function advanceQueue(room) {
+  const pr = playerRooms[room];
+  const next = pr.queue.shift();
+  if (next) startVideo(room, next); else pr.current = null;
+}
+function rateOk(map, memberId, maxPerMin) {
+  const now = Date.now();
+  const hits = (map.get(memberId) || []).filter(t => now - t < 60000);
+  if (hits.length >= maxPerMin) { map.set(memberId, hits); return false; }
+  hits.push(now); map.set(memberId, hits);
+  return true;
+}
+// Bina API key ke search: YouTube results page se videoId+title nikalo.
+// Block ho jaye to imaandaar error — nakli results kabhi nahi.
+function parseSearchResults(html) {
+  const results = [];
+  const seen = new Set();
+  const re = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"[\s\S]{0,400}?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/g;
+  let m;
+  while ((m = re.exec(html)) && results.length < 10) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    let title = m[2];
+    try { title = JSON.parse('"' + m[2] + '"'); } catch (e) {}
+    results.push({ videoId: m[1], title: clean(title, 120) });
+  }
+  return results;
+}
+async function fetchTitle(videoId) {
+  try {
+    const r = await fetch('https://www.youtube.com/oembed?url=' +
+      encodeURIComponent('https://www.youtube.com/watch?v=' + videoId) + '&format=json',
+      { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return clean(j.title, 120) || null;
+  } catch (e) { return null; }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
@@ -123,7 +212,8 @@ const server = http.createServer(async (req, res) => {
         .sort((a, b) => (b.online - a.online) || (b.creator - a.creator)),
       messages: db.messages.filter(m => m.room === room).slice(-200).map(publicMessage),
       counts: Object.fromEntries(ROOMS.map(r => [r, db.messages.filter(m => m.room === r).length])),
-      voice: voiceState(), voiceMax: VOICE_MAX
+      voice: voiceState(), voiceMax: VOICE_MAX,
+      player: publicPlayer(room)
     });
   }
   if (p === '/api/message' && req.method === 'POST') {
@@ -276,8 +366,109 @@ const server = http.createServer(async (req, res) => {
     // Kick sirf usi call se hatata hai; banda baad me dobara join kar sakta hai.
     return sendJson(res, 200, { ok: true });
   }
+  // ---- YouTube player endpoints ----
+  if (p === '/api/youtube/search' && req.method === 'GET') {
+    const member = db.members[url.searchParams.get('memberId')];
+    const q = clean(url.searchParams.get('q'), 100);
+    if (!member) return sendJson(res, 401, { error: 'Session khatam ho gaya. Dobara naam daalkar join karo.', code: 'session_expired' });
+    if (!q) return sendJson(res, 400, { error: 'Gaane ya video ka naam likho' });
+    if (!rateOk(searchRate, member.id, 10))
+      return sendJson(res, 429, { error: 'Bahut tez search kar rahe ho, thoda ruko' });
+    try {
+      const r = await fetch('https://www.youtube.com/results?search_query=' +
+        encodeURIComponent(q) + '&hl=hi', {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+          'Accept-Language': 'hi-IN,hi;q=0.9,en;q=0.8',
+          'Cookie': 'CONSENT=YES+cb; SOCS=CAI' },
+        signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error('youtube ' + r.status);
+      const results = parseSearchResults(await r.text());
+      if (!results.length)
+        return sendJson(res, 502, { error: 'Search se kuch nahi mila. YouTube app se link copy karke yahan chipka do, wo pakka chalega.' });
+      return sendJson(res, 200, { results });
+    } catch (e) {
+      return sendJson(res, 502, { error: 'Search abhi nahi ho paya. YouTube app se link copy karke yahan chipka do, wo pakka chalega.' });
+    }
+  }
+  if ((p === '/api/player/play' || p === '/api/player/queue') && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const room = ROOMS.includes(body.room) ? body.room : null;
+    if (!member) return sendJson(res, 401, { error: 'Session khatam ho gaya. Dobara naam daalkar join karo.', code: 'session_expired' });
+    if (!room) return sendJson(res, 400, { error: 'Galat request' });
+    const videoId = parseYouTubeId(body.videoId || body.url || '');
+    if (!videoId) return sendJson(res, 400, { error: 'Ye YouTube link sahi nahi lag raha. Watch / Shorts / Live link chipkao.' });
+    if (!rateOk(queueRate, member.id, 15))
+      return sendJson(res, 429, { error: 'Bahut tez bhej rahe ho, thoda ruko' });
+    const pr = playerRooms[room];
+    const title = clean(body.title, 120) || (await fetchTitle(videoId)) || 'YouTube Video';
+    const item = { videoId, title, by: member.name, byId: member.id };
+    const canReplace = !pr.current || member.creator || pr.current.byId === member.id;
+    if (p === '/api/player/play' && canReplace) {
+      startVideo(room, item);
+      return sendJson(res, 200, { player: publicPlayer(room), note: 'Chal gaya ▶️' });
+    }
+    if (pr.queue.length >= QUEUE_MAX)
+      return sendJson(res, 409, { error: 'Queue full hai (max ' + QUEUE_MAX + '). Kuch khatam hone do.' });
+    pr.queue.push(item);
+    return sendJson(res, 200, { player: publicPlayer(room),
+      note: p === '/api/player/play'
+        ? 'Abhi kuch chal raha hai, tumhara queue me lag gaya — number aate hi chalega 🎵'
+        : 'Queue me lag gaya 🎵' });
+  }
+  if (p === '/api/player/control' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const room = ROOMS.includes(body.room) ? body.room : null;
+    const action = clean(body.action, 16);
+    if (!member) return sendJson(res, 401, { error: 'Session khatam ho gaya. Dobara naam daalkar join karo.', code: 'session_expired' });
+    if (!room) return sendJson(res, 400, { error: 'Galat request' });
+    const pr = playerRooms[room];
+    const cur = pr.current;
+    const isController = member.creator || (cur && cur.byId === member.id);
+    if (action === 'clear') {
+      if (!member.creator) return sendJson(res, 403, { error: 'Sirf Creator queue saaf kar sakta hai' });
+      pr.queue = [];
+    } else if (action === 'remove') {
+      const idx = Number(body.index);
+      const item = pr.queue[idx];
+      if (!item) return sendJson(res, 404, { error: 'Queue me ye nahi hai' });
+      if (!member.creator && item.byId !== member.id)
+        return sendJson(res, 403, { error: 'Sirf apna ya Creator hata sakta hai' });
+      pr.queue.splice(idx, 1);
+    } else if (['pause', 'resume', 'seek', 'skip', 'stop'].includes(action)) {
+      if (!cur) return sendJson(res, 404, { error: 'Abhi kuch nahi chal raha' });
+      if (!isController)
+        return sendJson(res, 403, { error: 'Sirf chalane wala ya Creator control kar sakta hai. Tum queue me apna gaana lagao 🎵' });
+      const now = Date.now();
+      if (action === 'pause' && cur.playing) {
+        cur.basePosition = playerPosition(cur, now); cur.playing = false;
+      } else if (action === 'resume' && !cur.playing) {
+        cur.startedAt = now; cur.playing = true;
+      } else if (action === 'seek') {
+        const pos = Math.max(0, Math.min(86400, Number(body.position) || 0));
+        cur.basePosition = pos; cur.startedAt = now;
+      } else if (action === 'skip') advanceQueue(room);
+      else if (action === 'stop') { pr.current = null; if (member.creator) pr.queue = []; }
+    } else return sendJson(res, 400, { error: 'Galat request' });
+    return sendJson(res, 200, { player: publicPlayer(room) });
+  }
+  if (p === '/api/player/ended' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const room = ROOMS.includes(body.room) ? body.room : null;
+    if (!member || !room) return sendJson(res, 400, { error: 'Galat request' });
+    const pr = playerRooms[room];
+    // Sirf wahi video aage badhe jo abhi chal raha tha (seq match) —
+    // kai logon ke "ended" se queue do baar nahi kudti.
+    if (pr.current && pr.current.videoId === clean(body.videoId, 20) &&
+        pr.current.seq === Number(body.seq)) advanceQueue(room);
+    return sendJson(res, 200, { player: publicPlayer(room) });
+  }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('Not found');
 });
 
-server.listen(PORT, () => console.log('Scary Shadow Community chal raha hai port ' + PORT + ' par'));
+if (require.main === module)
+  server.listen(PORT, () => console.log('Scary Shadow Community chal raha hai port ' + PORT + ' par'));
+module.exports = { parseYouTubeId, parseSearchResults, playerPosition };

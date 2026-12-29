@@ -70,6 +70,43 @@
   #voiceLeave { background: #5c0010; }
   #voiceTimer { color: #ffb3b3; font-weight: 700; font-variant-numeric: tabular-nums; }
   #voiceMsg { color: #ff8080; font-size: 13px; margin-top: 8px; min-height: 16px; }
+  #yt { background: linear-gradient(160deg, #1c0a12, #120810); border: 1px solid #5a1a2e;
+    border-radius: 14px; padding: 14px; margin-bottom: 12px; box-shadow: 0 0 24px rgba(179,0,27,.18); }
+  #yt h3 { color: #ff8080; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+  #ytToggle { width: auto; margin: 0; padding: 5px 13px; font-size: 13px; border-radius: 20px;
+    background: #241019; border: 1px solid #7a2438; }
+  #yt .vsub { color: #c9a7b0; font-size: 13px; margin-bottom: 10px; }
+  .ytrow { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ytrow input { flex: 1; min-width: 180px; margin: 0; }
+  .ytrow button { width: auto; margin: 0; padding: 12px 16px; border-radius: 10px; }
+  #ytQueueBtn { background: #241019; border: 1px solid #7a2438; }
+  #ytFrameWrap { position: relative; margin-top: 12px; border-radius: 12px; overflow: hidden;
+    background: #000; aspect-ratio: 16/9; display: none; }
+  #ytFrameWrap iframe, #ytPlayer { width: 100%; height: 100%; border: 0; }
+  #ytUnmute { position: absolute; inset: auto 12px 12px auto; width: auto; margin: 0;
+    padding: 12px 18px; border-radius: 30px; font-size: 15px; display: none;
+    background: linear-gradient(90deg, #b3001b, #ff3b3b); box-shadow: 0 0 18px rgba(255,59,59,.7);
+    animation: vpulse 1.8s ease-in-out infinite; }
+  #ytNow { margin-top: 10px; color: #ffb3b3; font-weight: 700; }
+  #ytNow .who { color: #8d6b74; font-weight: 400; font-size: 13px; }
+  .ytcontrols { display: none; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .ytcontrols button { width: auto; margin: 0; padding: 10px 15px; border-radius: 30px;
+    background: #241019; border: 1px solid #7a2438; }
+  .ytcontrols label { color: #c9a7b0; font-size: 13px; }
+  .ytcontrols input[type=range] { width: 110px; margin: 0; padding: 0; }
+  #ytResults { margin-top: 10px; display: grid; gap: 8px; }
+  .ytres { display: flex; gap: 10px; align-items: center; background: #241019;
+    border: 1px solid #4a1626; border-radius: 12px; padding: 8px; }
+  .ytres img { width: 96px; border-radius: 8px; }
+  .ytres .t { flex: 1; font-size: 14px; line-height: 1.35; }
+  .ytres button { width: auto; margin: 0; padding: 9px 13px; border-radius: 20px; font-size: 13px; }
+  .ytres .qb { background: #3a0d18; border: 1px solid #7a2438; }
+  #ytQueue { margin-top: 10px; color: #d8c3c9; font-size: 14px; }
+  #ytQueue .qi { display: flex; gap: 8px; align-items: center; padding: 5px 0; }
+  #ytQueue .qi span { flex: 1; }
+  #ytQueue button { width: auto; margin: 0; padding: 3px 10px; font-size: 12px;
+    background: #3a0d18; border: 1px solid #7a2438; border-radius: 20px; }
+  #ytMsg { color: #ff8080; font-size: 13px; margin-top: 8px; min-height: 16px; }
 </style>
 </head>
 <body>
@@ -100,6 +137,26 @@
       <span id="voiceTimer">00:00</span>
     </div>
     <div id="voiceMsg"></div>
+  </div>
+  <div id="yt">
+    <h3>▶️ YouTube — Sab Saath Suno <button id="ytToggle" onclick="toggleYt()">Chhupaao</button></h3>
+    <div id="ytBody">
+      <div class="vsub">Gaane ka naam likh kar search karo, ya YouTube link chipka do — poora room saath sunega 🎵</div>
+      <div class="ytrow">
+        <input id="ytInput" placeholder="Gaana / video ka naam ya YouTube link…" maxlength="500"
+               onkeydown="if(event.key==='Enter')ytGo(false)">
+        <button onclick="ytGo(false)">▶️ Chalao</button>
+        <button id="ytQueueBtn" onclick="ytGo(true)">➕ Queue</button>
+      </div>
+      <div id="ytResults"></div>
+      <div id="ytFrameWrap"><div id="ytPlayer"></div>
+        <button id="ytUnmute" onclick="ytUnmute()">🔊 Awaaz ke liye tap karo</button>
+      </div>
+      <div id="ytNow"></div>
+      <div class="ytcontrols" id="ytControls"></div>
+      <div id="ytQueue"></div>
+      <div id="ytMsg"></div>
+    </div>
   </div>
   <div class="layout">
     <div>
@@ -182,6 +239,7 @@ async function refresh() {
     document.getElementById('rooms').innerHTML = Object.keys(ROOM_NAMES).map(r =>
       `<button class="${r===room?'active':''}" onclick="switchRoom('${r}')">${ROOM_NAMES[r]} (${s.counts[r]||0})${s.voice&&s.voice[r]&&s.voice[r].length?' 🎙️'+s.voice[r].length:''}</button>`).join('');
     if (!voice.on) renderVoiceTiles((s.voice && s.voice[room]) || [], false);
+    if (s.player) syncPlayer(s.player);
     const box = document.getElementById('messages');
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     box.innerHTML = s.messages.length ? s.messages.map(m => `
@@ -219,7 +277,7 @@ async function del(id) {
 }
 function switchRoom(r) {
   if (voice.on && voice.room !== r) leaveVoice('Room badla, voice call chhod di.');
-  room = r; refresh();
+  room = r; ytState.seq = -1; refresh();
 }
 
 // ---------------- Voice calling (WebRTC, audio seedha doston tak) ----------------
@@ -449,6 +507,171 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && voice.on) pollVoice();
   if (!document.hidden && me) refresh();
 });
+// ---------------- Shared YouTube player (sab saath suno) ----------------
+const ytState = { player: null, ready: false, seq: -1, videoId: null, playing: false,
+  muted: true, collapsed: false, last: null };
+function ytMsg(t) { document.getElementById('ytMsg').textContent = t || ''; }
+function toggleYt() {
+  ytState.collapsed = !ytState.collapsed;
+  document.getElementById('ytBody').style.display = ytState.collapsed ? 'none' : '';
+  document.getElementById('ytToggle').textContent = ytState.collapsed ? 'Dikhaao' : 'Chhupaao';
+}
+function parseYtId(s) {
+  s = (s || '').trim();
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase().replace(/^(www\.|m\.)/, '');
+    let id = null;
+    if (host === 'youtu.be') id = u.pathname.split('/')[1];
+    else if (['youtube.com','music.youtube.com','youtube-nocookie.com'].includes(host)) {
+      if (u.pathname === '/watch') id = u.searchParams.get('v');
+      else { const m = u.pathname.match(/^\/(shorts|live|embed|v)\/([A-Za-z0-9_-]{11})/); if (m) id = m[2]; }
+    }
+    return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  } catch (e) { return null; }
+}
+async function ytGo(toQueue) {
+  const input = document.getElementById('ytInput');
+  const val = input.value.trim();
+  if (!val) { ytMsg('Gaane ka naam ya YouTube link likho.'); return; }
+  const id = parseYtId(val);
+  if (id) { input.value = ''; return ytSend(id, '', toQueue); }
+  ytMsg('Search kar rahe hain… 🔍');
+  try {
+    const data = await api('/api/youtube/search?memberId=' + me.id + '&q=' + encodeURIComponent(val));
+    ytMsg('');
+    document.getElementById('ytResults').innerHTML = data.results.map(r => `
+      <div class="ytres">
+        <img src="https://i.ytimg.com/vi/${r.videoId}/mqdefault.jpg" alt="">
+        <div class="t">${esc(r.title)}</div>
+        <button onclick="ytSend('${r.videoId}', this.closest('.ytres').querySelector('.t').textContent, false)">▶️ Chalao</button>
+        <button class="qb" onclick="ytSend('${r.videoId}', this.closest('.ytres').querySelector('.t').textContent, true)">➕ Queue</button>
+      </div>`).join('');
+  } catch (e) { if (!handleApiError(e)) ytMsg(e.message); }
+}
+async function ytSend(videoId, title, toQueue) {
+  try {
+    const data = await api(toQueue ? '/api/player/queue' : '/api/player/play',
+      { memberId: me.id, room, videoId, title: (title || '').trim() });
+    document.getElementById('ytResults').innerHTML = '';
+    ytMsg(data.note || '');
+    syncPlayer(data.player);
+  } catch (e) { if (!handleApiError(e)) ytMsg(e.message); }
+}
+async function ytControl(action, extra) {
+  try {
+    const data = await api('/api/player/control',
+      Object.assign({ memberId: me.id, room, action }, extra || {}));
+    syncPlayer(data.player);
+  } catch (e) { if (!handleApiError(e)) ytMsg(e.message); }
+}
+function loadYtApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  return new Promise(resolve => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => { if (prev) prev(); resolve(); };
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(s);
+  });
+}
+async function ensureYtPlayer(videoId, position, playing) {
+  await loadYtApi();
+  if (!ytState.player) {
+    ytState.player = new YT.Player('ytPlayer', {
+      host: 'https://www.youtube-nocookie.com',
+      videoId, playerVars: { autoplay: 1, mute: 1, rel: 0, playsinline: 1 },
+      events: {
+        onReady: e => {
+          ytState.ready = true;
+          e.target.mute();
+          e.target.seekTo(position, true);
+          if (playing) e.target.playVideo(); else e.target.pauseVideo();
+          document.getElementById('ytUnmute').style.display = 'block';
+        },
+        onStateChange: e => {
+          if (e.data === YT.PlayerState.ENDED && ytState.last && ytState.last.current) {
+            api('/api/player/ended', { memberId: me.id, room,
+              videoId: ytState.last.current.videoId, seq: ytState.last.current.seq })
+              .then(d => syncPlayer(d.player)).catch(() => {});
+          }
+        }
+      } });
+  } else if (ytState.ready) {
+    ytState.player.loadVideoById({ videoId, startSeconds: position });
+    if (!playing) setTimeout(() => ytState.player.pauseVideo(), 600);
+  }
+}
+function ytUnmute() {
+  if (ytState.player && ytState.ready) {
+    ytState.player.unMute();
+    ytState.player.setVolume(Number(document.getElementById('ytVol')?.value || 80));
+  }
+  ytState.muted = false;
+  document.getElementById('ytUnmute').style.display = 'none';
+}
+function syncPlayer(p) {
+  ytState.last = p;
+  const cur = p.current;
+  const wrap = document.getElementById('ytFrameWrap');
+  const now = document.getElementById('ytNow');
+  const controls = document.getElementById('ytControls');
+  if (!cur) {
+    wrap.style.display = 'none';
+    now.innerHTML = '';
+    controls.style.display = 'none';
+    if (ytState.player && ytState.ready) ytState.player.stopVideo();
+    ytState.seq = -1; ytState.videoId = null;
+  } else {
+    wrap.style.display = 'block';
+    now.innerHTML = '🎵 ' + esc(cur.title) +
+      ' <span class="who">— ' + esc(cur.by) + ' ne chalaya' +
+      (cur.playing ? '' : ' · ⏸️ ruka hua') + '</span>';
+    const mine = me && (me.creator || cur.byId === me.id);
+    controls.style.display = 'flex';
+    controls.innerHTML =
+      (mine ? (cur.playing
+        ? '<button onclick="ytControl(\'pause\')">⏸️ Roko</button>'
+        : '<button onclick="ytControl(\'resume\')">▶️ Chalao</button>') +
+        '<button onclick="ytSeek(-10)">⏪ 10s</button><button onclick="ytSeek(10)">10s ⏩</button>' +
+        '<button onclick="ytControl(\'skip\')">⏭️ Agla</button>' +
+        '<button onclick="ytControl(\'stop\')">⏹️ Band karo</button>' : '') +
+      '<label>Awaaz <input type="range" id="ytVol" min="0" max="100" value="80" oninput="ytVolume(this.value)"></label>';
+    if (cur.seq !== ytState.seq || cur.videoId !== ytState.videoId) {
+      ytState.seq = cur.seq; ytState.videoId = cur.videoId;
+      ensureYtPlayer(cur.videoId, cur.position, cur.playing);
+    } else if (ytState.player && ytState.ready) {
+      const local = ytState.player.getCurrentTime() || 0;
+      if (Math.abs(local - cur.position) > 3.5) ytState.player.seekTo(cur.position, true);
+      const st = ytState.player.getPlayerState();
+      if (cur.playing && st === YT.PlayerState.PAUSED) ytState.player.playVideo();
+      if (!cur.playing && st === YT.PlayerState.PLAYING) ytState.player.pauseVideo();
+    }
+    ytState.playing = cur.playing;
+  }
+  const q = document.getElementById('ytQueue');
+  q.innerHTML = (p.queue.length
+    ? '<b>Queue (' + p.queue.length + '):</b>' + p.queue.map((item, i) =>
+        '<div class="qi"><span>' + (i + 1) + '. 🎵 ' + esc(item.title) +
+        ' <span style="color:#8d6b74">— ' + esc(item.by) + '</span></span>' +
+        ((me && (me.creator || item.byId === me.id))
+          ? '<button onclick="ytControl(\'remove\',{index:' + i + '})">Hatao</button>' : '') +
+        '</div>').join('') +
+        (me && me.creator ? '<button onclick="ytControl(\'clear\')" style="margin-top:6px">Queue saaf karo</button>' : '')
+    : '');
+}
+function ytSeek(delta) {
+  const cur = ytState.last && ytState.last.current;
+  if (cur) ytControl('seek', { position: Math.max(0, cur.position + delta) });
+}
+function ytVolume(v) {
+  if (ytState.player && ytState.ready) {
+    ytState.player.setVolume(Number(v));
+    if (Number(v) > 0 && ytState.muted) ytUnmute();
+  }
+}
+
 // Naam yaad rakho: page dobara khule to naam bhara mile, bas Join dabana hai.
 document.getElementById('name').value =
   (me && me.name) || localStorage.getItem('ssc-name') || '';

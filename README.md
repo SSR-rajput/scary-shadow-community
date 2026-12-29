@@ -61,6 +61,18 @@ banda baad me dobara join kar sakta hai (hamesha ke liye ban nahi hota).
 > chuno aur repo select karo, to saari settings apne aap bhar jayengi. Bas
 > `CREATOR_CODE` ki value wahan set kar dena.
 
+## Features
+
+- Naam se join, 3 rooms, chat + reactions, Creator delete
+- 🎙️ Voice calling har room me (max 8 log), Creator kisi ko hata sakta hai
+- ▶️ **YouTube — Sab Saath Suno:** har room me gaane ka naam search karo ya
+  YouTube link (watch / Shorts / Live / music) chipkao. Jo chalega wo poora
+  room ek saath, ek hi jagah se sunega; der se aane wala bhi wahi se judega.
+  Koi bhi queue me gaana laga sakta hai; chalane wala ya Creator
+  pause/seek/skip/band kar sakta hai; Creator queue saaf kar sakta hai.
+  Awaaz (volume) har bande ki apni hai. Kuch videos par malik ne embed band
+  rakha hota hai — wo yahan nahi chalenge, doosra video try karo.
+
 ## Dhyaan dene wali baatein
 
 - **Free tier slow start:** Render free par website 15 minute khaali rahe to so
