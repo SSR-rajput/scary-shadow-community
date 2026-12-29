@@ -13,6 +13,13 @@ chhodna bhi hai, aur Creator kisi ko bhi voice call se hata sakta hai. Chat
 call ke dauraan bhi chalti rahegi. Awaaz seedha ek phone se doosre phone tak
 jati hai (WebRTC) — server par kuch record nahi hota.
 
+**Dobara join:** page band karke wapas aao, network kate, ya website restart ho
+jaye — naam pehle se bhara milega, bas **Join** dabao. Voice call disconnect ho
+to page khud dobara join karne ki koshish karta hai, warna **"Dobara Join
+Karo"** button milta hai. Upar **"↩ Dobara Join / Naam badlo"** se kabhi bhi
+naam wale page par wapas ja sakte ho. Creator kisi ko voice se hataye to wo
+banda baad me dobara join kar sakta hai (hamesha ke liye ban nahi hota).
+
 > **Ek seema samajh lo:** kuch networks (khaas taur par kuch office/college Wi-Fi
 > ya sakht mobile networks) par bina TURN server ke call connect nahi bhi ho
 > sakti — banda call me dikhega par awaaz nahi aayegi. Ghar ke Wi-Fi aur aam

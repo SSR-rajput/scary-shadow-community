@@ -87,6 +87,7 @@
 </div>
 
 <div id="app">
+  <div style="text-align:right"><button class="link" style="width:auto" onclick="backToJoin('')">↩ Dobara Join / Naam badlo</button></div>
   <div class="rooms" id="rooms"></div>
   <div id="voice">
     <h3>🎙️ Voice Call</h3>
@@ -120,9 +121,40 @@ let room = 'aam-baat', timer = null;
 
 async function api(path, body) {
   const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : undefined);
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error || 'Kuch galat ho gaya');
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(data.error || 'Kuch galat ho gaya');
+    e.status = r.status; e.code = data.code || '';
+    throw e;
+  }
   return data;
+}
+// Session khatam (server restart/redeploy) ho to atke mat raho:
+// naam pehle se bhara hua join page wapas dikhao, ek tap me dobara join.
+function backToJoin(note) {
+  const savedName = (me && me.name) || localStorage.getItem('ssc-name') || '';
+  if (voice.on) leaveVoice('');
+  me = null;
+  localStorage.removeItem('ssc-member');
+  if (savedName) localStorage.setItem('ssc-name', savedName);
+  clearInterval(timer);
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('join').style.display = 'block';
+  document.getElementById('name').value = savedName;
+  document.getElementById('err').textContent = note || '';
+  maybeShowCode();
+}
+function maybeShowCode() {
+  const n = document.getElementById('name').value.trim().toLowerCase();
+  if (['shashank','shashank singh rajput','scary shadow'].includes(n))
+    document.getElementById('code').style.display = 'block';
+}
+function handleApiError(e) {
+  if (e && (e.code === 'session_expired' || e.status === 401)) {
+    backToJoin('Session khatam ho gaya tha. Naam bhara hua hai — bas Join dabao, dobara andar aa jaoge. 👻');
+    return true;
+  }
+  return false;
 }
 async function join() {
   const name = document.getElementById('name').value.trim();
@@ -131,6 +163,7 @@ async function join() {
     const data = await api('/api/join', {name, creatorCode});
     me = data.member;
     localStorage.setItem('ssc-member', JSON.stringify(me));
+    localStorage.setItem('ssc-name', me.name);
     showApp();
   } catch (e) { document.getElementById('err').textContent = e.message; }
 }
@@ -145,6 +178,7 @@ async function refresh() {
   if (!me) return;
   try {
     const s = await api('/api/state?room=' + room + '&memberId=' + me.id);
+    if (s.sessionValid === false) { handleApiError({code:'session_expired', status:401}); return; }
     document.getElementById('rooms').innerHTML = Object.keys(ROOM_NAMES).map(r =>
       `<button class="${r===room?'active':''}" onclick="switchRoom('${r}')">${ROOM_NAMES[r]} (${s.counts[r]||0})${s.voice&&s.voice[r]&&s.voice[r].length?' 🎙️'+s.voice[r].length:''}</button>`).join('');
     if (!voice.on) renderVoiceTiles((s.voice && s.voice[room]) || [], false);
@@ -171,11 +205,18 @@ async function sendMsg() {
   const input = document.getElementById('text');
   const text = input.value.trim(); if (!text) return;
   input.value = '';
-  await api('/api/message', {memberId: me.id, room, text});
-  refresh();
+  try { await api('/api/message', {memberId: me.id, room, text}); refresh(); }
+  catch (e) { input.value = text; if (!handleApiError(e)) alert(e.message); }
 }
-async function react(id, emoji) { await api('/api/react', {memberId: me.id, messageId: id, emoji}); refresh(); }
-async function del(id) { if (confirm('Ye message delete kar dun?')) { await api('/api/delete', {memberId: me.id, messageId: id}); refresh(); } }
+async function react(id, emoji) {
+  try { await api('/api/react', {memberId: me.id, messageId: id, emoji}); refresh(); }
+  catch (e) { handleApiError(e); }
+}
+async function del(id) {
+  if (!confirm('Ye message delete kar dun?')) return;
+  try { await api('/api/delete', {memberId: me.id, messageId: id}); refresh(); }
+  catch (e) { if (!handleApiError(e)) alert(e.message); }
+}
 function switchRoom(r) {
   if (voice.on && voice.room !== r) leaveVoice('Room badla, voice call chhod di.');
   room = r; refresh();
@@ -235,7 +276,35 @@ async function joinVoice() {
     }, 1000);
   } catch (e) {
     voice.stream.getTracks().forEach(t => t.stop()); voice.stream = null;
-    btn.disabled = false; voiceMsg(e.message);
+    btn.disabled = false;
+    btn.textContent = '🎙️ Dobara Join Karo';
+    if (!handleApiError(e)) voiceMsg(e.message + ' — upar wale button se dobara try karo.');
+  }
+}
+// Disconnect (page background, network, server restart) par khud dobara
+// join karne ki koshish; na ho to saaf "Dobara Join Karo" button milta hai.
+async function reconnectVoice() {
+  if (!voice.stream || !voice.stream.getAudioTracks().some(t => t.readyState === 'live')) {
+    leaveVoice('Call disconnect ho gayi. Dobara Join dabao.');
+    document.getElementById('voiceJoin').textContent = '🎙️ Dobara Join Karo';
+    return;
+  }
+  voiceMsg('Call disconnect ho gayi thi — dobara join kar rahe hain…');
+  clearInterval(voice.pollTimer);
+  for (const id of Object.keys(voice.peers)) dropPeer(id);
+  voice.voiceId = (crypto.randomUUID ? crypto.randomUUID() : 'v' + Date.now() + Math.random());
+  try {
+    const data = await api('/api/voice/join', { memberId: me.id, room: voice.room, voiceId: voice.voiceId });
+    renderVoiceTiles(data.peers, true);
+    startSpeakingMeter(voice.voiceId, voice.stream);
+    for (const p of data.peers) if (p.voiceId !== voice.voiceId) await connectTo(p.voiceId, true);
+    voice.pollTimer = setInterval(pollVoice, 800);
+    voiceMsg('Dobara call me aa gaye! 🎙️');
+  } catch (e) {
+    if (!handleApiError(e)) {
+      leaveVoice('Dobara join nahi ho paya: ' + e.message);
+      document.getElementById('voiceJoin').textContent = '🎙️ Dobara Join Karo';
+    }
   }
 }
 function makePeer(remoteId) {
@@ -300,7 +369,13 @@ async function pollVoice() {
     const alive = new Set(data.peers.map(p => p.voiceId));
     for (const id of Object.keys(voice.peers)) if (!alive.has(id)) dropPeer(id);
   } catch (e) {
-    if (String(e.message).includes('bahar')) leaveVoice('Creator ne tumhe voice call se hata diya.');
+    if (e.code === 'voice_kicked') {
+      leaveVoice('Creator ne tumhe voice call se hata diya. Chaaho to dobara join kar sakte ho.');
+      document.getElementById('voiceJoin').textContent = '🎙️ Dobara Join Karo';
+    } else if (e.code === 'voice_expired' || e.status === 410) {
+      reconnectVoice();
+    }
+    // network ki chhoti gadbad par agla poll khud try karega
   }
 }
 function dropPeer(remoteId) {
@@ -359,6 +434,7 @@ async function leaveVoice(note) {
   voice.stream = null; voice.voiceId = null; voice.room = null;
   const btn = document.getElementById('voiceJoin');
   btn.style.display = ''; btn.disabled = false;
+  btn.textContent = '🎙️ Voice Call Join Karo';
   document.getElementById('voiceControls').style.display = 'none';
   document.getElementById('voiceTimer').textContent = '00:00';
   voiceMsg(note || 'Call chhod di.');
@@ -369,6 +445,14 @@ window.addEventListener('beforeunload', () => {
   if (voice.on) navigator.sendBeacon('/api/voice/leave',
     new Blob([JSON.stringify({ memberId: me.id, voiceId: voice.voiceId })], { type: 'application/json' }));
 });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && voice.on) pollVoice();
+  if (!document.hidden && me) refresh();
+});
+// Naam yaad rakho: page dobara khule to naam bhara mile, bas Join dabana hai.
+document.getElementById('name').value =
+  (me && me.name) || localStorage.getItem('ssc-name') || '';
+maybeShowCode();
 if (me) showApp();
 </script>
 </body>

@@ -45,15 +45,18 @@ function clean(s, max) { return String(s || '').trim().slice(0, max); }
 // Signals (offer/answer/ICE) are queued per voiceId and picked up by polling.
 // No audio passes through or is recorded by this server.
 const VOICE_MAX = 8;
+const VOICE_TIMEOUT_MS = 12000; // heartbeat (poll) rukte hi entry jaldi saaf
 const voiceRooms = Object.fromEntries(ROOMS.map(r => [r, new Map()]));
 const signalQueues = new Map(); // voiceId -> [{from, type, data, at}]
 const signalRate = new Map();   // memberId -> [timestamps]
+const kickedVoice = new Map();  // voiceId -> kickedAt (poll ko sach batane ke liye)
 function pruneVoice() {
   const now = Date.now();
   for (const r of ROOMS) for (const [vid, peer] of voiceRooms[r])
-    if (now - peer.lastSeen > 20000) { voiceRooms[r].delete(vid); signalQueues.delete(vid); }
+    if (now - peer.lastSeen > VOICE_TIMEOUT_MS) { voiceRooms[r].delete(vid); signalQueues.delete(vid); }
+  for (const [vid, at] of kickedVoice) if (now - at > 60000) kickedVoice.delete(vid);
 }
-setInterval(pruneVoice, 10000).unref();
+setInterval(pruneVoice, 5000).unref();
 function publicVoicePeer(peer) {
   return { voiceId: peer.voiceId, memberId: peer.memberId, name: peer.name,
     creator: !!peer.creator, muted: !!peer.muted };
@@ -93,8 +96,16 @@ const server = http.createServer(async (req, res) => {
     const creator = wantsCreator && clean(body.creatorCode, 100) === CREATOR_CODE;
     if (wantsCreator && body.creatorCode && !creator)
       return sendJson(res, 403, { error: 'Creator code galat hai' });
-    const member = { id: crypto.randomUUID(), name, creator, joinedAt: Date.now() };
-    db.members[member.id] = member;
+    // Dobara join: same naam + same creator-status wala purana member hi
+    // wapas milta hai, taaki duplicate naam na bane aur session restore ho.
+    // Creator member bina sahi code ke kabhi reuse nahi hota.
+    let member = Object.values(db.members).find(m =>
+      m.name.toLowerCase() === name.toLowerCase() && !!m.creator === creator);
+    if (member) { member.name = name; }
+    else {
+      member = { id: crypto.randomUUID(), name, creator, joinedAt: Date.now() };
+      db.members[member.id] = member;
+    }
     online.set(member.id, Date.now());
     save();
     return sendJson(res, 200, { member: publicMember(member), rooms: ROOMS });
@@ -105,6 +116,9 @@ const server = http.createServer(async (req, res) => {
     const room = ROOMS.includes(url.searchParams.get('room')) ? url.searchParams.get('room') : ROOMS[0];
     return sendJson(res, 200, {
       room,
+      // Client ko pata chale ki uska saved session abhi valid hai ya nahi
+      // (server restart/redeploy ke baad purana member gayab ho sakta hai).
+      sessionValid: !!(memberId && db.members[memberId]),
       members: Object.values(db.members).map(publicMember)
         .sort((a, b) => (b.online - a.online) || (b.creator - a.creator)),
       messages: db.messages.filter(m => m.room === room).slice(-200).map(publicMessage),
@@ -117,7 +131,7 @@ const server = http.createServer(async (req, res) => {
     const member = db.members[body.memberId];
     const text = clean(body.text, 1000);
     const room = ROOMS.includes(body.room) ? body.room : ROOMS[0];
-    if (!member) return sendJson(res, 401, { error: 'Pehle join karo' });
+    if (!member) return sendJson(res, 401, { error: 'Session khatam ho gaya. Dobara naam daalkar join karo.', code: 'session_expired' });
     if (!text) return sendJson(res, 400, { error: 'Message likho' });
     const msg = { id: crypto.randomUUID(), memberId: member.id, room, text, at: Date.now(), reactions: {} };
     db.messages.push(msg);
@@ -158,12 +172,19 @@ const server = http.createServer(async (req, res) => {
     const member = db.members[body.memberId];
     const room = ROOMS.includes(body.room) ? body.room : null;
     const voiceId = clean(body.voiceId, 64);
-    if (!member) return sendJson(res, 401, { error: 'Pehle join karo' });
+    if (!member) return sendJson(res, 401, { error: 'Session khatam ho gaya. Dobara naam daalkar join karo.', code: 'session_expired' });
     if (!room || !voiceId) return sendJson(res, 400, { error: 'Galat request' });
     pruneVoice();
-    // Ek member ek hi voice room me rahega
+    kickedVoice.delete(voiceId);
+    // Ek member ek hi voice room me rahega. Dobara join karne par uski
+    // purani (band page wali) entry turant hat jati hai, rejoin kabhi
+    // purani entry ki wajah se nahi rukta. Naya memberId lekar wapas aaya
+    // same-naam wala banda bhi apni stale entry (6 sec se heartbeat band)
+    // ko replace kar deta hai; active same-naam wale ko nahi chhedte.
     for (const r of ROOMS) for (const [vid, peer] of voiceRooms[r])
-      if (peer.memberId === member.id && vid !== voiceId) {
+      if (vid !== voiceId && (peer.memberId === member.id ||
+          (peer.name.toLowerCase() === member.name.toLowerCase() &&
+           Date.now() - peer.lastSeen > 6000))) {
         voiceRooms[r].delete(vid); signalQueues.delete(vid);
       }
     const peers = voiceRooms[room];
@@ -181,7 +202,13 @@ const server = http.createServer(async (req, res) => {
     if (!room || !voiceId) return sendJson(res, 400, { error: 'Galat request' });
     pruneVoice();
     const peer = voiceRooms[room].get(voiceId);
-    if (!peer) return sendJson(res, 410, { error: 'Voice call se bahar ho gaye', kicked: true });
+    if (!peer) {
+      // Kick aur disconnect alag-alag batao, taaki client sahi message
+      // dikhaye aur disconnect par khud dobara join kar sake.
+      if (kickedVoice.has(voiceId))
+        return sendJson(res, 410, { error: 'Creator ne tumhe voice call se hata diya.', code: 'voice_kicked', kicked: true });
+      return sendJson(res, 410, { error: 'Voice call disconnect ho gayi.', code: 'voice_expired' });
+    }
     peer.lastSeen = Date.now();
     const signals = signalQueues.get(voiceId) || [];
     signalQueues.set(voiceId, []);
@@ -244,7 +271,9 @@ const server = http.createServer(async (req, res) => {
     if (!peer) return sendJson(res, 404, { error: 'Wo banda call me nahi hai' });
     if (peer.creator) return sendJson(res, 403, { error: 'Creator ko nahi hata sakte' });
     voiceRooms[room].delete(target);
-    queueSignal(target, { from: 'server', type: 'kicked', data: null, at: Date.now() });
+    signalQueues.delete(target);
+    kickedVoice.set(target, Date.now());
+    // Kick sirf usi call se hatata hai; banda baad me dobara join kar sakta hai.
     return sendJson(res, 200, { ok: true });
   }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
