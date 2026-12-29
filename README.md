@@ -6,6 +6,19 @@ Video Par Baat** — online members dikhenge, messages par 👻😱❤️🔥 re
 lagenge, aur tumhe **Creator badge** milega jisse tum kisi ka bhi galat message
 delete kar sakte ho.
 
+**🎙️ Voice Call bhi hai:** har room me **"Voice Call Join Karo"** button dabakar
+mic Allow karo, phir us room ke log awaaz se baat kar sakte hain (ek room me
+max 8 log). Bolne wale ke naam par hari ring chamkegi, mute/unmute aur call
+chhodna bhi hai, aur Creator kisi ko bhi voice call se hata sakta hai. Chat
+call ke dauraan bhi chalti rahegi. Awaaz seedha ek phone se doosre phone tak
+jati hai (WebRTC) — server par kuch record nahi hota.
+
+> **Ek seema samajh lo:** kuch networks (khaas taur par kuch office/college Wi-Fi
+> ya sakht mobile networks) par bina TURN server ke call connect nahi bhi ho
+> sakti — banda call me dikhega par awaaz nahi aayegi. Ghar ke Wi-Fi aur aam
+> mobile data par aam taur par chal jati hai. Aage zaroorat padi to free TURN
+> service jodkar ye bhi theek ho jayega.
+
 ## Creator kaise banein (important)
 
 1. Join screen par naam me **Shashank** likho.

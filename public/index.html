@@ -42,6 +42,34 @@
   .send { display: flex; gap: 8px; margin-top: 12px; }
   .send input { margin: 0; flex: 1; } .send button { width: auto; margin: 0; padding: 13px 22px; }
   .empty { color: #8d6b74; text-align: center; padding: 30px 0; }
+  #voice { background: linear-gradient(160deg, #1c0a12, #120810); border: 1px solid #5a1a2e;
+    border-radius: 14px; padding: 14px; margin-bottom: 12px; box-shadow: 0 0 24px rgba(179,0,27,.18); }
+  #voice h3 { color: #ff8080; margin-bottom: 4px; }
+  #voice .vsub { color: #c9a7b0; font-size: 13px; margin-bottom: 10px; }
+  #voiceJoin { width: auto; padding: 12px 20px; font-size: 16px; border-radius: 30px;
+    background: linear-gradient(90deg, #b3001b, #ff3b3b); box-shadow: 0 0 18px rgba(255,59,59,.55);
+    animation: vpulse 1.8s ease-in-out infinite; }
+  @keyframes vpulse { 0%,100% { box-shadow: 0 0 10px rgba(255,59,59,.4); }
+    50% { box-shadow: 0 0 26px rgba(255,59,59,.85); } }
+  #voiceJoin:disabled { opacity: .55; animation: none; cursor: wait; }
+  .vtiles { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+  .vtile { background: #241019; border: 2px solid #4a1626; border-radius: 14px;
+    padding: 12px 10px; text-align: center; min-width: 104px; max-width: 150px; flex: 1; }
+  .vtile .vava { width: 52px; height: 52px; margin: 0 auto 6px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ff5a5a, #8b0000 75%); display: flex;
+    align-items: center; justify-content: center; font-size: 24px; transition: box-shadow .15s; }
+  .vtile.speaking { border-color: #37d67a; }
+  .vtile.speaking .vava { box-shadow: 0 0 0 4px rgba(55,214,122,.45), 0 0 22px rgba(55,214,122,.7); }
+  .vtile .vname { font-weight: 700; color: #ffb3b3; word-break: break-word; font-size: 14px; }
+  .vtile .vstat { color: #8d6b74; font-size: 12px; margin-top: 2px; }
+  .vtile .vkick { width: auto; padding: 3px 10px; margin: 7px 0 0; font-size: 12px;
+    background: #3a0d18; border: 1px solid #7a2438; border-radius: 20px; }
+  .vcontrols { display: none; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .vcontrols button { width: auto; margin: 0; padding: 11px 18px; border-radius: 30px; }
+  #voiceMute { background: #241019; border: 1px solid #7a2438; }
+  #voiceLeave { background: #5c0010; }
+  #voiceTimer { color: #ffb3b3; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #voiceMsg { color: #ff8080; font-size: 13px; margin-top: 8px; min-height: 16px; }
 </style>
 </head>
 <body>
@@ -60,6 +88,18 @@
 
 <div id="app">
   <div class="rooms" id="rooms"></div>
+  <div id="voice">
+    <h3>🎙️ Voice Call</h3>
+    <div class="vsub" id="voiceSub">Is room me awaaz se baat karo — chat bhi saath chalegi.</div>
+    <div class="vtiles" id="voiceTiles"></div>
+    <button id="voiceJoin" onclick="joinVoice()">🎙️ Voice Call Join Karo</button>
+    <div class="vcontrols" id="voiceControls">
+      <button id="voiceMute" onclick="toggleMute()">🔇 Mute karo</button>
+      <button id="voiceLeave" onclick="leaveVoice()">📴 Call chhodo</button>
+      <span id="voiceTimer">00:00</span>
+    </div>
+    <div id="voiceMsg"></div>
+  </div>
   <div class="layout">
     <div>
       <div id="messages"></div>
@@ -106,7 +146,8 @@ async function refresh() {
   try {
     const s = await api('/api/state?room=' + room + '&memberId=' + me.id);
     document.getElementById('rooms').innerHTML = Object.keys(ROOM_NAMES).map(r =>
-      `<button class="${r===room?'active':''}" onclick="room='${r}';refresh()">${ROOM_NAMES[r]} (${s.counts[r]||0})</button>`).join('');
+      `<button class="${r===room?'active':''}" onclick="switchRoom('${r}')">${ROOM_NAMES[r]} (${s.counts[r]||0})${s.voice&&s.voice[r]&&s.voice[r].length?' 🎙️'+s.voice[r].length:''}</button>`).join('');
+    if (!voice.on) renderVoiceTiles((s.voice && s.voice[room]) || [], false);
     const box = document.getElementById('messages');
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     box.innerHTML = s.messages.length ? s.messages.map(m => `
@@ -135,6 +176,199 @@ async function sendMsg() {
 }
 async function react(id, emoji) { await api('/api/react', {memberId: me.id, messageId: id, emoji}); refresh(); }
 async function del(id) { if (confirm('Ye message delete kar dun?')) { await api('/api/delete', {memberId: me.id, messageId: id}); refresh(); } }
+function switchRoom(r) {
+  if (voice.on && voice.room !== r) leaveVoice('Room badla, voice call chhod di.');
+  room = r; refresh();
+}
+
+// ---------------- Voice calling (WebRTC, audio seedha doston tak) ----------------
+const voice = { on:false, room:null, voiceId:null, stream:null, peers:{}, pollTimer:null,
+  clockTimer:null, startedAt:0, muted:false, audioCtx:null, analysers:{}, raf:null };
+const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] };
+
+function voiceMsg(t) { document.getElementById('voiceMsg').textContent = t || ''; }
+function renderVoiceTiles(peers, inCall) {
+  const box = document.getElementById('voiceTiles');
+  document.getElementById('voiceSub').textContent = inCall
+    ? 'Tum voice call me ho — neeche chat bhi kar sakte ho.'
+    : (peers.length ? peers.length + ' log is room ki voice call me hain. Tum bhi join karo!'
+                    : 'Is room me awaaz se baat karo — chat bhi saath chalegi.');
+  box.innerHTML = peers.map(p => `
+    <div class="vtile" id="vtile-${p.voiceId}">
+      <div class="vava">${p.creator ? '👑' : '👻'}</div>
+      <div class="vname">${esc(p.name)}${p.voiceId===voice.voiceId?' (tum)':''}</div>
+      ${p.creator?'<span class="badge">CREATOR</span>':''}
+      <div class="vstat">${p.muted ? '🔇 Mute hai' : '🎙️ Sun sakta hai'}</div>
+      ${(inCall && me.creator && p.voiceId!==voice.voiceId && !p.creator)
+        ? `<button class="vkick" onclick="kickVoice('${p.voiceId}')">Voice se hatao</button>` : ''}
+    </div>`).join('');
+}
+async function joinVoice() {
+  const btn = document.getElementById('voiceJoin');
+  btn.disabled = true; voiceMsg('Mic ki permission maang rahe hain… Allow dabao.');
+  try {
+    voice.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    btn.disabled = false;
+    voiceMsg('Mic nahi mila. Browser me mic Allow karo, phir dobara try karo.');
+    return;
+  }
+  voice.voiceId = (crypto.randomUUID ? crypto.randomUUID() : 'v' + Date.now() + Math.random());
+  voice.room = room; voice.muted = false;
+  try {
+    const data = await api('/api/voice/join', { memberId: me.id, room: voice.room, voiceId: voice.voiceId });
+    voice.on = true; voice.startedAt = Date.now();
+    btn.style.display = 'none';
+    document.getElementById('voiceControls').style.display = 'flex';
+    document.getElementById('voiceMute').textContent = '🔇 Mute karo';
+    voiceMsg('Call join ho gayi! Bolo, dost sunenge. 🎙️');
+    renderVoiceTiles(data.peers, true);
+    startSpeakingMeter(voice.voiceId, voice.stream);
+    // Naya aane wala pehle se maujood logon ko call karta hai
+    for (const p of data.peers) if (p.voiceId !== voice.voiceId) await connectTo(p.voiceId, true);
+    voice.pollTimer = setInterval(pollVoice, 800);
+    voice.clockTimer = setInterval(() => {
+      const s = Math.floor((Date.now() - voice.startedAt) / 1000);
+      document.getElementById('voiceTimer').textContent =
+        String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0');
+    }, 1000);
+  } catch (e) {
+    voice.stream.getTracks().forEach(t => t.stop()); voice.stream = null;
+    btn.disabled = false; voiceMsg(e.message);
+  }
+}
+function makePeer(remoteId) {
+  const pc = new RTCPeerConnection(RTC_CONFIG);
+  const entry = { pc, audio: new Audio(), iceQueue: [], remoteSet: false };
+  entry.audio.autoplay = true;
+  voice.stream.getTracks().forEach(t => pc.addTrack(t, voice.stream));
+  pc.onicecandidate = ev => {
+    if (ev.candidate) sendSignal(remoteId, 'ice', ev.candidate.toJSON());
+  };
+  pc.ontrack = ev => {
+    entry.audio.srcObject = ev.streams[0];
+    entry.audio.play().catch(() => {});
+    startSpeakingMeter(remoteId, ev.streams[0]);
+  };
+  pc.onconnectionstatechange = () => {
+    if (['failed','closed','disconnected'].includes(pc.connectionState)) dropPeer(remoteId);
+  };
+  voice.peers[remoteId] = entry;
+  return entry;
+}
+async function connectTo(remoteId, initiate) {
+  const entry = voice.peers[remoteId] || makePeer(remoteId);
+  if (!initiate) return entry;
+  const offer = await entry.pc.createOffer();
+  await entry.pc.setLocalDescription(offer);
+  await sendSignal(remoteId, 'offer', entry.pc.localDescription.toJSON());
+  return entry;
+}
+async function sendSignal(to, type, data) {
+  try { await api('/api/voice/signal', { memberId: me.id, room: voice.room, from: voice.voiceId, to, type, data }); }
+  catch (e) {}
+}
+async function handleSignal(sig) {
+  if (sig.type === 'kicked') { leaveVoice('Creator ne tumhe voice call se hata diya.'); return; }
+  const entry = voice.peers[sig.from] || makePeer(sig.from);
+  try {
+    if (sig.type === 'offer') {
+      await entry.pc.setRemoteDescription(sig.data); entry.remoteSet = true;
+      for (const c of entry.iceQueue) await entry.pc.addIceCandidate(c).catch(()=>{});
+      entry.iceQueue = [];
+      const answer = await entry.pc.createAnswer();
+      await entry.pc.setLocalDescription(answer);
+      await sendSignal(sig.from, 'answer', entry.pc.localDescription.toJSON());
+    } else if (sig.type === 'answer') {
+      await entry.pc.setRemoteDescription(sig.data); entry.remoteSet = true;
+      for (const c of entry.iceQueue) await entry.pc.addIceCandidate(c).catch(()=>{});
+      entry.iceQueue = [];
+    } else if (sig.type === 'ice') {
+      if (entry.remoteSet) await entry.pc.addIceCandidate(sig.data).catch(()=>{});
+      else entry.iceQueue.push(sig.data);
+    }
+  } catch (e) {}
+}
+async function pollVoice() {
+  if (!voice.on) return;
+  try {
+    const data = await api('/api/voice/poll?room=' + voice.room + '&voiceId=' + voice.voiceId);
+    for (const sig of data.signals) await handleSignal(sig);
+    if (!voice.on) return;
+    renderVoiceTiles(data.peers, true);
+    const alive = new Set(data.peers.map(p => p.voiceId));
+    for (const id of Object.keys(voice.peers)) if (!alive.has(id)) dropPeer(id);
+  } catch (e) {
+    if (String(e.message).includes('bahar')) leaveVoice('Creator ne tumhe voice call se hata diya.');
+  }
+}
+function dropPeer(remoteId) {
+  const entry = voice.peers[remoteId];
+  if (!entry) return;
+  try { entry.pc.close(); } catch (e) {}
+  entry.audio.srcObject = null;
+  delete voice.peers[remoteId];
+  delete voice.analysers[remoteId];
+}
+function startSpeakingMeter(id, stream) {
+  try {
+    voice.audioCtx = voice.audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const src = voice.audioCtx.createMediaStreamSource(stream);
+    const analyser = voice.audioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    src.connect(analyser);
+    voice.analysers[id] = analyser;
+    if (!voice.raf) meterLoop();
+  } catch (e) {}
+}
+function meterLoop() {
+  voice.raf = requestAnimationFrame(meterLoop);
+  const buf = new Uint8Array(256);
+  for (const [id, analyser] of Object.entries(voice.analysers)) {
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += (v - 128) * (v - 128);
+    const rms = Math.sqrt(sum / buf.length);
+    const tile = document.getElementById('vtile-' + id);
+    const mutedSelf = id === voice.voiceId && voice.muted;
+    if (tile) tile.classList.toggle('speaking', rms > 9 && !mutedSelf);
+  }
+}
+async function toggleMute() {
+  voice.muted = !voice.muted;
+  if (voice.stream) voice.stream.getAudioTracks().forEach(t => t.enabled = !voice.muted);
+  document.getElementById('voiceMute').textContent = voice.muted ? '🎙️ Unmute karo' : '🔇 Mute karo';
+  try { await api('/api/voice/mute', { memberId: me.id, voiceId: voice.voiceId, muted: voice.muted }); } catch (e) {}
+  pollVoice();
+}
+async function kickVoice(targetVoiceId) {
+  if (!confirm('Is bande ko voice call se hata dun?')) return;
+  try { await api('/api/voice/kick', { memberId: me.id, room: voice.room, voiceId: targetVoiceId }); pollVoice(); }
+  catch (e) { voiceMsg(e.message); }
+}
+async function leaveVoice(note) {
+  if (!voice.on) return;
+  const vid = voice.voiceId;
+  voice.on = false;
+  clearInterval(voice.pollTimer); clearInterval(voice.clockTimer);
+  if (voice.raf) cancelAnimationFrame(voice.raf); voice.raf = null;
+  for (const id of Object.keys(voice.peers)) dropPeer(id);
+  voice.analysers = {};
+  if (voice.stream) voice.stream.getTracks().forEach(t => t.stop());
+  voice.stream = null; voice.voiceId = null; voice.room = null;
+  const btn = document.getElementById('voiceJoin');
+  btn.style.display = ''; btn.disabled = false;
+  document.getElementById('voiceControls').style.display = 'none';
+  document.getElementById('voiceTimer').textContent = '00:00';
+  voiceMsg(note || 'Call chhod di.');
+  try { await api('/api/voice/leave', { memberId: me.id, voiceId: vid }); } catch (e) {}
+  refresh();
+}
+window.addEventListener('beforeunload', () => {
+  if (voice.on) navigator.sendBeacon('/api/voice/leave',
+    new Blob([JSON.stringify({ memberId: me.id, voiceId: voice.voiceId })], { type: 'application/json' }));
+});
 if (me) showApp();
 </script>
 </body>

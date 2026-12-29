@@ -40,6 +40,43 @@ function readBody(req) {
 }
 function clean(s, max) { return String(s || '').trim().slice(0, max); }
 
+// ---- Voice calling (WebRTC signaling only; audio goes peer-to-peer) ----
+// Per room: voiceId -> {voiceId, memberId, name, creator, muted, joinedAt, lastSeen}
+// Signals (offer/answer/ICE) are queued per voiceId and picked up by polling.
+// No audio passes through or is recorded by this server.
+const VOICE_MAX = 8;
+const voiceRooms = Object.fromEntries(ROOMS.map(r => [r, new Map()]));
+const signalQueues = new Map(); // voiceId -> [{from, type, data, at}]
+const signalRate = new Map();   // memberId -> [timestamps]
+function pruneVoice() {
+  const now = Date.now();
+  for (const r of ROOMS) for (const [vid, peer] of voiceRooms[r])
+    if (now - peer.lastSeen > 20000) { voiceRooms[r].delete(vid); signalQueues.delete(vid); }
+}
+setInterval(pruneVoice, 10000).unref();
+function publicVoicePeer(peer) {
+  return { voiceId: peer.voiceId, memberId: peer.memberId, name: peer.name,
+    creator: !!peer.creator, muted: !!peer.muted };
+}
+function voiceState() {
+  pruneVoice();
+  return Object.fromEntries(ROOMS.map(r =>
+    [r, [...voiceRooms[r].values()].map(publicVoicePeer)]));
+}
+function queueSignal(to, signal) {
+  const q = signalQueues.get(to) || [];
+  q.push(signal);
+  if (q.length > 200) q.splice(0, q.length - 200);
+  signalQueues.set(to, q);
+}
+function signalAllowed(memberId) {
+  const now = Date.now();
+  const hits = (signalRate.get(memberId) || []).filter(t => now - t < 60000);
+  if (hits.length >= 300) { signalRate.set(memberId, hits); return false; }
+  hits.push(now); signalRate.set(memberId, hits);
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
@@ -71,7 +108,8 @@ const server = http.createServer(async (req, res) => {
       members: Object.values(db.members).map(publicMember)
         .sort((a, b) => (b.online - a.online) || (b.creator - a.creator)),
       messages: db.messages.filter(m => m.room === room).slice(-200).map(publicMessage),
-      counts: Object.fromEntries(ROOMS.map(r => [r, db.messages.filter(m => m.room === r).length]))
+      counts: Object.fromEntries(ROOMS.map(r => [r, db.messages.filter(m => m.room === r).length])),
+      voice: voiceState(), voiceMax: VOICE_MAX
     });
   }
   if (p === '/api/message' && req.method === 'POST') {
@@ -112,6 +150,101 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 403, { error: 'Sirf apna ya Creator hi delete kar sakta hai' });
     db.messages.splice(idx, 1);
     save();
+    return sendJson(res, 200, { ok: true });
+  }
+  // ---- Voice call endpoints ----
+  if (p === '/api/voice/join' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const room = ROOMS.includes(body.room) ? body.room : null;
+    const voiceId = clean(body.voiceId, 64);
+    if (!member) return sendJson(res, 401, { error: 'Pehle join karo' });
+    if (!room || !voiceId) return sendJson(res, 400, { error: 'Galat request' });
+    pruneVoice();
+    // Ek member ek hi voice room me rahega
+    for (const r of ROOMS) for (const [vid, peer] of voiceRooms[r])
+      if (peer.memberId === member.id && vid !== voiceId) {
+        voiceRooms[r].delete(vid); signalQueues.delete(vid);
+      }
+    const peers = voiceRooms[room];
+    if (!peers.has(voiceId) && peers.size >= VOICE_MAX)
+      return sendJson(res, 409, { error: 'Voice room full hai (max ' + VOICE_MAX + ' log). Thodi der baad try karo.' });
+    peers.set(voiceId, { voiceId, memberId: member.id, name: member.name,
+      creator: !!member.creator, muted: false, joinedAt: Date.now(), lastSeen: Date.now() });
+    if (!signalQueues.has(voiceId)) signalQueues.set(voiceId, []);
+    online.set(member.id, Date.now());
+    return sendJson(res, 200, { peers: [...peers.values()].map(publicVoicePeer), voiceMax: VOICE_MAX });
+  }
+  if (p === '/api/voice/poll' && req.method === 'GET') {
+    const room = ROOMS.includes(url.searchParams.get('room')) ? url.searchParams.get('room') : null;
+    const voiceId = clean(url.searchParams.get('voiceId'), 64);
+    if (!room || !voiceId) return sendJson(res, 400, { error: 'Galat request' });
+    pruneVoice();
+    const peer = voiceRooms[room].get(voiceId);
+    if (!peer) return sendJson(res, 410, { error: 'Voice call se bahar ho gaye', kicked: true });
+    peer.lastSeen = Date.now();
+    const signals = signalQueues.get(voiceId) || [];
+    signalQueues.set(voiceId, []);
+    return sendJson(res, 200, { signals,
+      peers: [...voiceRooms[room].values()].map(publicVoicePeer) });
+  }
+  if (p === '/api/voice/signal' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const room = ROOMS.includes(body.room) ? body.room : null;
+    const from = clean(body.from, 64), to = clean(body.to, 64);
+    const type = clean(body.type, 16);
+    if (!member || !room || !from || !to || !['offer', 'answer', 'ice'].includes(type))
+      return sendJson(res, 400, { error: 'Galat request' });
+    const sender = voiceRooms[room].get(from);
+    if (!sender || sender.memberId !== member.id)
+      return sendJson(res, 403, { error: 'Voice call me nahi ho' });
+    if (!voiceRooms[room].has(to)) return sendJson(res, 404, { error: 'Wo banda call me nahi hai' });
+    if (JSON.stringify(body.data || {}).length > 20000)
+      return sendJson(res, 413, { error: 'Signal bahut bada hai' });
+    if (!signalAllowed(member.id)) return sendJson(res, 429, { error: 'Bahut tez bhej rahe ho, ruko' });
+    sender.lastSeen = Date.now();
+    queueSignal(to, { from, type, data: body.data || null, at: Date.now() });
+    return sendJson(res, 200, { ok: true });
+  }
+  if (p === '/api/voice/leave' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const voiceId = clean(body.voiceId, 64);
+    if (!member || !voiceId) return sendJson(res, 400, { error: 'Galat request' });
+    for (const r of ROOMS) {
+      const peer = voiceRooms[r].get(voiceId);
+      if (peer && peer.memberId === member.id) voiceRooms[r].delete(voiceId);
+    }
+    signalQueues.delete(voiceId);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (p === '/api/voice/mute' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const voiceId = clean(body.voiceId, 64);
+    if (!member || !voiceId) return sendJson(res, 400, { error: 'Galat request' });
+    for (const r of ROOMS) {
+      const peer = voiceRooms[r].get(voiceId);
+      if (peer && peer.memberId === member.id) {
+        peer.muted = !!body.muted; peer.lastSeen = Date.now();
+        return sendJson(res, 200, { ok: true, muted: peer.muted });
+      }
+    }
+    return sendJson(res, 404, { error: 'Voice call me nahi ho' });
+  }
+  if (p === '/api/voice/kick' && req.method === 'POST') {
+    const body = await readBody(req);
+    const member = db.members[body.memberId];
+    const room = ROOMS.includes(body.room) ? body.room : null;
+    const target = clean(body.voiceId, 64);
+    if (!member || !room || !target) return sendJson(res, 400, { error: 'Galat request' });
+    if (!member.creator) return sendJson(res, 403, { error: 'Sirf Creator hata sakta hai' });
+    const peer = voiceRooms[room].get(target);
+    if (!peer) return sendJson(res, 404, { error: 'Wo banda call me nahi hai' });
+    if (peer.creator) return sendJson(res, 403, { error: 'Creator ko nahi hata sakte' });
+    voiceRooms[room].delete(target);
+    queueSignal(target, { from: 'server', type: 'kicked', data: null, at: Date.now() });
     return sendJson(res, 200, { ok: true });
   }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
